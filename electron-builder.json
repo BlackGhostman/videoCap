@@ -1,0 +1,27 @@
+{
+  "appId": "com.videocap.app",
+  "productName": "VideoCap",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*"
+  ],
+  "asarUnpack": [
+    "node_modules/ffmpeg-static/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "shortcutName": "VideoCap"
+  }
+}
