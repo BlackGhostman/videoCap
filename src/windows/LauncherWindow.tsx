@@ -91,13 +91,23 @@ export const LauncherWindow: React.FC = () => {
     }
   };
 
-  const handleSelectMode = (mode: 'screen' | 'window' | 'region') => {
+  const handleSelectMode = async (mode: 'screen' | 'window' | 'region') => {
     setCaptureMode(mode);
+    let currentSources = sources;
+    if (mode === 'window') {
+      setLoadingSources(true);
+      try {
+        currentSources = await window.videoCap.getSources();
+        setSources(currentSources);
+      } finally {
+        setLoadingSources(false);
+      }
+    }
     if (mode === 'screen' || mode === 'region') {
-      const firstScreen = sources.find((s) => s.type === 'screen');
+      const firstScreen = currentSources.find((s) => s.type === 'screen');
       if (firstScreen) setSelectedSourceId(firstScreen.id);
     } else if (mode === 'window') {
-      const firstWin = sources.find((s) => s.type === 'window');
+      const firstWin = currentSources.find((s) => s.type === 'window');
       if (firstWin) setSelectedSourceId(firstWin.id);
     }
   };
@@ -263,9 +273,21 @@ export const LauncherWindow: React.FC = () => {
                   Cámara PiP {settings.showWebcam ? 'Activada' : 'Oculta'}
                 </button>
 
-                <div className="text-[11px] text-slate-500 hidden sm:block">
-                  Calidad: <span className="text-slate-300 font-medium">{settings.quality}</span> ·
-                  Atajo: <span className="font-mono text-slate-300">Ctrl+Shift+R</span>
+                <div className="text-[11px] text-slate-500 hidden sm:block max-w-[320px] truncate">
+                  {(() => {
+                    const selectedSrc = sources.find((s) => s.id === selectedSourceId);
+                    return selectedSrc ? (
+                      <>
+                        Grabando:{' '}
+                        <span className="text-slate-200 font-medium" title={selectedSrc.name}>
+                          {selectedSrc.name}
+                        </span>
+                        {' · '}
+                      </>
+                    ) : null;
+                  })()}
+                  <span className="text-slate-300 font-medium">{settings.quality}</span> ·{' '}
+                  <span className="font-mono text-slate-300">Ctrl+Shift+R</span>
                 </div>
               </div>
 
