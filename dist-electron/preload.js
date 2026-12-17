@@ -20,6 +20,7 @@ const api = {
     trimRecording: (id, startSeconds, endSeconds) => electron_1.ipcRenderer.invoke('recordings:trim', id, startSeconds, endSeconds),
     getVideoUrl: (filePath) => electron_1.ipcRenderer.invoke('recordings:video-url', filePath),
     // Recording flow & streaming chunks
+    prepareCapture: (payload) => electron_1.ipcRenderer.invoke('recording:prepare-capture', payload),
     startRecordingSession: (payload) => electron_1.ipcRenderer.invoke('recording:start-session', payload),
     finishRecordingSession: () => electron_1.ipcRenderer.invoke('recording:finish-session'),
     beginFileWrite: () => electron_1.ipcRenderer.invoke('recording:begin-file'),

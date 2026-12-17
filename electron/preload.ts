@@ -72,6 +72,12 @@ const api = {
     ipcRenderer.invoke('recordings:video-url', filePath),
 
   // Recording flow & streaming chunks
+  prepareCapture: (payload: {
+    sourceId: string;
+    sourceName?: string;
+    displayId?: string;
+    captureSystemAudio: boolean;
+  }): Promise<void> => ipcRenderer.invoke('recording:prepare-capture', payload),
   startRecordingSession: (payload: {
     countdownSeconds: number;
     showWebcam: boolean;

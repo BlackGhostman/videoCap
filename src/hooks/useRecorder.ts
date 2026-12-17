@@ -3,6 +3,8 @@ import { AppSettings, CropRegion, RecordingRecord } from '../types';
 
 export interface StartRecordingParams {
   sourceId: string;
+  sourceName?: string;
+  displayId?: string;
   settings: AppSettings;
   crop?: CropRegion | null;
 }
@@ -63,42 +65,62 @@ export function useRecorder(onSaved: (record: RecordingRecord) => void) {
     const params = pendingParamsRef.current;
     if (!params) return;
 
-    const { sourceId, settings, crop } = params;
+    const { sourceId, sourceName, displayId, settings, crop } = params;
     const preset = QUALITY_MAP[settings.quality] || QUALITY_MAP['1080p30'];
 
     try {
       setError(null);
       discardOnStopRef.current = false;
 
-      // 1. Capture desktop video (+ optional system audio on Windows)
-      const desktopConstraints: any = {
-        video: {
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: sourceId,
-            maxWidth: preset.width,
-            maxHeight: preset.height,
-            maxFrameRate: preset.fps,
-          },
-        },
-        audio: settings.captureSystemAudio
-          ? {
-              mandatory: {
-                chromeMediaSource: 'desktop',
-              },
-            }
-          : false,
+      // 1. Capture desktop video (+ optional system loopback audio on Windows)
+      // Uses Electron's setDisplayMediaRequestHandler so the exact screen/window is captured
+      await window.videoCap.prepareCapture({
+        sourceId,
+        sourceName,
+        displayId,
+        captureSystemAudio: settings.captureSystemAudio,
+      });
+
+      const videoConstraints: MediaTrackConstraints = {
+        width: { max: preset.width },
+        height: { max: preset.height },
+        frameRate: { ideal: preset.fps, max: preset.fps },
       };
 
       let desktopStream: MediaStream;
       try {
-        desktopStream = await navigator.mediaDevices.getUserMedia(desktopConstraints);
-      } catch {
-        // Fallback without system audio if unavailable on a specific window source
-        desktopConstraints.audio = false;
-        desktopStream = await navigator.mediaDevices.getUserMedia(desktopConstraints);
+        desktopStream = await navigator.mediaDevices.getDisplayMedia({
+          video: videoConstraints,
+          audio: settings.captureSystemAudio,
+        });
+      } catch (firstErr) {
+        if (settings.captureSystemAudio) {
+          // Retry without system audio if loopback audio fails
+          await window.videoCap.prepareCapture({
+            sourceId,
+            sourceName,
+            displayId,
+            captureSystemAudio: false,
+          });
+          desktopStream = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } else {
+          throw firstErr;
+        }
       }
       streamsRef.current.push(desktopStream);
+
+      const videoTrack = desktopStream.getVideoTracks()[0];
+      if (!videoTrack) {
+        throw new Error('No se encontró la pantalla o ventana seleccionada. Actualiza la lista e intenta de nuevo.');
+      }
+      videoTrack.onended = () => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      };
 
       // 2. Capture microphone if enabled
       let micStream: MediaStream | null = null;

@@ -48,7 +48,21 @@ let webcamWin = null;
 let annotationWin = null;
 let tray = null;
 let regionResolver = null;
+let launcherWasVisibleBeforeRegion = false;
+let pendingCaptureTarget = null;
 const activeWriteStreams = new Map();
+function getOrderedDisplays() {
+    const primary = electron_1.screen.getPrimaryDisplay();
+    return [...electron_1.screen.getAllDisplays()].sort((a, b) => {
+        if (a.id === primary.id)
+            return -1;
+        if (b.id === primary.id)
+            return 1;
+        if (a.bounds.x !== b.bounds.x)
+            return a.bounds.x - b.bounds.x;
+        return a.bounds.y - b.bounds.y;
+    });
+}
 function getDataPaths() {
     const userData = electron_1.app.getPath('userData');
     const defaultVideosDir = path.join(electron_1.app.getPath('videos'), 'VideoCap');
@@ -282,12 +296,24 @@ function createAnnotationWindow() {
         annotationWin = null;
     });
 }
-function closeRegionWindows() {
-    for (const w of regionWins) {
+function closeRegionWindows(restoreLauncher = true) {
+    try {
+        electron_1.globalShortcut.unregister('Escape');
+    }
+    catch {
+        // ignore
+    }
+    const wins = [...regionWins];
+    regionWins = [];
+    for (const w of wins) {
         if (!w.isDestroyed())
             w.destroy();
     }
-    regionWins = [];
+    if (restoreLauncher && launcherWasVisibleBeforeRegion && launcherWin && !launcherWin.isDestroyed()) {
+        launcherWasVisibleBeforeRegion = false;
+        launcherWin.show();
+        launcherWin.focus();
+    }
 }
 function closeOverlayWindows(includeWebcam = false) {
     if (hudWin && !hudWin.isDestroyed())
@@ -366,15 +392,49 @@ function setupIpcHandlers() {
             thumbnailSize: { width: 420, height: 240 },
             fetchWindowIcons: false,
         });
-        return sources
-            .filter((s) => s.name && s.name !== 'VideoCap')
+        const orderedDisplays = getOrderedDisplays();
+        const primaryId = String(electron_1.screen.getPrimaryDisplay().id);
+        const screenItems = sources
+            .filter((s) => s.id.startsWith('screen:'))
+            .map((s) => {
+            const displayIdx = orderedDisplays.findIndex((d) => String(d.id) === String(s.display_id));
+            const display = displayIdx >= 0 ? orderedDisplays[displayIdx] : undefined;
+            const isPrimary = display ? String(display.id) === primaryId : false;
+            const label = display
+                ? `Pantalla ${displayIdx + 1}${isPrimary ? ' (Principal)' : ''} · ${display.bounds.width}×${display.bounds.height}`
+                : s.name;
+            return {
+                id: s.id,
+                name: label,
+                thumbnail: s.thumbnail.toDataURL(),
+                displayId: s.display_id || (display ? String(display.id) : ''),
+                type: 'screen',
+                _order: displayIdx >= 0 ? displayIdx : 999,
+            };
+        })
+            .sort((a, b) => a._order - b._order)
+            .map(({ _order, ...rest }) => rest);
+        const windowItems = sources
+            .filter((s) => {
+            if (!s.id.startsWith('window:'))
+                return false;
+            if (!s.name || s.name === 'VideoCap')
+                return false;
+            if (s.thumbnail.isEmpty())
+                return false;
+            return true;
+        })
             .map((s) => ({
             id: s.id,
             name: s.name,
             thumbnail: s.thumbnail.toDataURL(),
             displayId: s.display_id,
-            type: s.id.startsWith('screen:') ? 'screen' : 'window',
+            type: 'window',
         }));
+        return [...screenItems, ...windowItems];
+    });
+    electron_1.ipcMain.handle('recording:prepare-capture', (_e, payload) => {
+        pendingCaptureTarget = payload;
     });
     electron_1.ipcMain.handle('settings:get', () => loadSettings());
     electron_1.ipcMain.handle('settings:save', (_e, partial) => saveSettings(partial));
@@ -570,9 +630,29 @@ function setupIpcHandlers() {
     // Region selector across ALL connected displays
     electron_1.ipcMain.handle('region:open', () => {
         return new Promise((resolve) => {
-            closeRegionWindows();
+            closeRegionWindows(false);
             regionResolver = resolve;
-            const displays = electron_1.screen.getAllDisplays();
+            if (launcherWin && !launcherWin.isDestroyed() && launcherWin.isVisible()) {
+                launcherWasVisibleBeforeRegion = true;
+                launcherWin.hide();
+            }
+            else {
+                launcherWasVisibleBeforeRegion = false;
+            }
+            try {
+                electron_1.globalShortcut.register('Escape', () => {
+                    if (regionResolver) {
+                        const done = regionResolver;
+                        regionResolver = null;
+                        done(null);
+                    }
+                    setImmediate(() => closeRegionWindows(true));
+                });
+            }
+            catch {
+                // ignore if Escape shortcut cannot be registered
+            }
+            const displays = getOrderedDisplays();
             displays.forEach((display, idx) => {
                 const { x, y, width, height } = display.bounds;
                 const win = new electron_1.BrowserWindow({
@@ -580,6 +660,7 @@ function setupIpcHandlers() {
                     y,
                     width,
                     height,
+                    show: false,
                     frame: false,
                     transparent: true,
                     alwaysOnTop: true,
@@ -595,13 +676,20 @@ function setupIpcHandlers() {
                     },
                 });
                 win.setAlwaysOnTop(true, 'screen-saver');
-                win.setBounds({ x, y, width, height });
+                win.once('ready-to-show', () => {
+                    if (!win.isDestroyed()) {
+                        win.setBounds({ x, y, width, height });
+                        win.show();
+                    }
+                });
                 loadWindowRoute(win, `region?displayId=${encodeURIComponent(String(display.id))}&scaleFactor=${display.scaleFactor}&index=${idx + 1}`);
                 win.on('closed', () => {
                     regionWins = regionWins.filter((w) => w !== win);
                     if (regionWins.length === 0 && regionResolver) {
-                        regionResolver(null);
+                        const done = regionResolver;
                         regionResolver = null;
+                        done(null);
+                        closeRegionWindows(true);
                     }
                 });
                 regionWins.push(win);
@@ -614,7 +702,7 @@ function setupIpcHandlers() {
             regionResolver = null;
             done(region);
         }
-        closeRegionWindows();
+        setImmediate(() => closeRegionWindows(true));
     });
     // Webcam toggle
     electron_1.ipcMain.handle('webcam:toggle', (_e, show, cameraId) => {
@@ -686,6 +774,37 @@ electron_1.app.whenReady().then(() => {
                 'Content-Type': 'video/mp4',
             },
         });
+    });
+    electron_1.session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+            const target = pendingCaptureTarget;
+            const sources = await electron_1.desktopCapturer.getSources({
+                types: ['screen', 'window'],
+                thumbnailSize: { width: 1, height: 1 },
+                fetchWindowIcons: false,
+            });
+            let matched = target ? sources.find((s) => s.id === target.sourceId) : undefined;
+            if (!matched && target?.displayId) {
+                matched = sources.find((s) => s.id.startsWith('screen:') && String(s.display_id) === String(target.displayId));
+            }
+            if (!matched && target?.sourceName && target.sourceId.startsWith('window:')) {
+                matched = sources.find((s) => s.id.startsWith('window:') && s.name === target.sourceName);
+            }
+            if (!matched) {
+                callback({});
+                return;
+            }
+            if (target?.captureSystemAudio) {
+                callback({ video: matched, audio: 'loopback' });
+            }
+            else {
+                callback({ video: matched });
+            }
+        }
+        catch (err) {
+            console.error('setDisplayMediaRequestHandler error:', err);
+            callback({});
+        }
     });
     setupIpcHandlers();
     createLauncherWindow();

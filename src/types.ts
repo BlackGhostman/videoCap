@@ -67,6 +67,12 @@ export interface VideoCapApi {
   openRecordingFile: (filePath: string) => Promise<void>;
   trimRecording: (id: string, startSeconds: number, endSeconds: number) => Promise<RecordingRecord>;
   getVideoUrl: (filePath: string) => Promise<string>;
+  prepareCapture: (payload: {
+    sourceId: string;
+    sourceName?: string;
+    displayId?: string;
+    captureSystemAudio: boolean;
+  }) => Promise<void>;
   startRecordingSession: (payload: {
     countdownSeconds: number;
     showWebcam: boolean;

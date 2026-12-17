@@ -64,14 +64,16 @@ export const LauncherWindow: React.FC = () => {
     try {
       const list = await window.videoCap.getSources();
       setSources(list);
-      if (list.length > 0 && !selectedSourceId) {
+      setSelectedSourceId((prev) => {
+        if (prev && list.some((s) => s.id === prev)) return prev;
         const primaryScreen = list.find((s) => s.type === 'screen') || list[0];
-        setSelectedSourceId(primaryScreen.id);
-      }
+        return primaryScreen ? primaryScreen.id : '';
+      });
+      return list;
     } finally {
       setLoadingSources(false);
     }
-  }, [selectedSourceId]);
+  }, []);
 
   useEffect(() => {
     window.videoCap.getSettings().then(setSettings);
@@ -94,7 +96,7 @@ export const LauncherWindow: React.FC = () => {
   const handleSelectMode = async (mode: 'screen' | 'window' | 'region') => {
     setCaptureMode(mode);
     let currentSources = sources;
-    if (mode === 'window') {
+    if (mode === 'window' || currentSources.length === 0) {
       setLoadingSources(true);
       try {
         currentSources = await window.videoCap.getSources();
@@ -103,52 +105,88 @@ export const LauncherWindow: React.FC = () => {
         setLoadingSources(false);
       }
     }
-    if (mode === 'screen' || mode === 'region') {
-      const firstScreen = currentSources.find((s) => s.type === 'screen');
-      if (firstScreen) setSelectedSourceId(firstScreen.id);
+    if (mode === 'screen') {
+      const stillValidScreen = currentSources.some(
+        (s) => s.type === 'screen' && s.id === selectedSourceId
+      );
+      if (!stillValidScreen) {
+        const firstScreen = currentSources.find((s) => s.type === 'screen');
+        if (firstScreen) setSelectedSourceId(firstScreen.id);
+      }
     } else if (mode === 'window') {
-      const firstWin = currentSources.find((s) => s.type === 'window');
-      if (firstWin) setSelectedSourceId(firstWin.id);
+      const stillValidWindow = currentSources.some(
+        (s) => s.type === 'window' && s.id === selectedSourceId
+      );
+      if (!stillValidWindow) {
+        const firstWin = currentSources.find((s) => s.type === 'window');
+        if (firstWin) setSelectedSourceId(firstWin.id);
+      }
     }
+  };
+
+  const findScreenForRegion = (list: DesktopSourceItem[], region: CropRegion) => {
+    return (
+      list.find(
+        (s) =>
+          s.type === 'screen' &&
+          region.displayId &&
+          String(s.displayId) === String(region.displayId)
+      ) || list.find((s) => s.type === 'screen')
+    );
   };
 
   const handlePickRegion = async () => {
     const region = await window.videoCap.openRegionSelector();
     if (region) {
       setCustomRegion(region);
-      const matchedScreen =
-        sources.find((s) => s.type === 'screen' && region.displayId && s.displayId === region.displayId) ||
-        sources.find((s) => s.type === 'screen');
+      const list = sources.length > 0 ? sources : (await refreshSources()) || [];
+      const matchedScreen = findScreenForRegion(list, region);
       if (matchedScreen) setSelectedSourceId(matchedScreen.id);
     }
   };
 
   const handleStartRecording = async () => {
-    let sourceId = selectedSourceId;
-    if (!sourceId && sources.length > 0) {
-      sourceId = sources[0].id;
-    }
-    if (!sourceId) {
-      recorder.setError('Selecciona una pantalla o ventana antes de grabar.');
+    if (captureMode === 'region') {
+      let region = customRegion;
+      if (!region) {
+        region = await window.videoCap.openRegionSelector();
+        if (!region) return;
+        setCustomRegion(region);
+      }
+      const list = sources.length > 0 ? sources : (await refreshSources()) || [];
+      const matchedScreen = findScreenForRegion(list, region);
+      const targetSourceId = matchedScreen ? matchedScreen.id : selectedSourceId;
+      if (!targetSourceId) {
+        recorder.setError('No se encontró la pantalla para el área seleccionada.');
+        return;
+      }
+      if (matchedScreen) setSelectedSourceId(matchedScreen.id);
+      await recorder.start({
+        sourceId: targetSourceId,
+        sourceName: matchedScreen?.name,
+        displayId: region.displayId || matchedScreen?.displayId,
+        settings,
+        crop: region,
+      });
       return;
     }
-    if (captureMode === 'region' && !customRegion) {
-      const region = await window.videoCap.openRegionSelector();
-      if (!region) return;
-      setCustomRegion(region);
-      const matchedScreen =
-        sources.find((s) => s.type === 'screen' && region.displayId && s.displayId === region.displayId) ||
-        sources.find((s) => s.type === 'screen');
-      const targetSourceId = matchedScreen ? matchedScreen.id : sourceId;
-      if (matchedScreen) setSelectedSourceId(matchedScreen.id);
-      await recorder.start({ sourceId: targetSourceId, settings, crop: region });
+
+    const selectedSrc =
+      sources.find((s) => s.id === selectedSourceId) ||
+      sources.find((s) => s.type === captureMode) ||
+      sources[0];
+
+    if (!selectedSrc) {
+      recorder.setError('Selecciona una pantalla o ventana antes de grabar.');
       return;
     }
 
     await recorder.start({
-      sourceId,
+      sourceId: selectedSrc.id,
+      sourceName: selectedSrc.name,
+      displayId: selectedSrc.displayId,
       settings,
-      crop: captureMode === 'region' ? customRegion : null,
+      crop: null,
     });
   };
 
